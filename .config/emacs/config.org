@@ -134,7 +134,9 @@
   - [[#display-buffer-alist][display-buffer-alist]]
   - [[#pop-up-windows][Pop up windows]]
   - [[#m3u-mode][M3U mode]]
-  - [[#gptel][gptel]]
+  - [[#ai-integration][AI integration]]
+    - [[#gptel][gptel]]
+    - [[#agent-shell][agent-shell]]
   - [[#consult-gh][Consult GH]]
   - [[#grep][grep]]
   - [[#local-packages][Local packages]]
@@ -2092,6 +2094,29 @@ The imenu function I made for EWW works here as well since both packages render 
          ("f" . outline-forward-same-level)
          ("b" . outline-backward-same-level)))
 
+(use-package elfeed-protocol-freshrss
+  :after elfeed
+  :demand
+  :custom
+  (elfeed-protocol-enabled-protocols '(freshrss))
+  :config
+  (elfeed-protocol-enable)
+  (elfeed-protocol-freshrss-register-protocol)
+  (setq elfeed-feeds
+        (let ((instance-url
+               (url-generic-parse-url
+                (funcall (plist-get
+                          (car (auth-source-search
+                                :host "freshrss-instance"))
+                          :secret))))
+              (login-info (car (auth-source-search :host
+                                                   "freshrss-login"))))
+          `((,(format "freshrss+https://%s@%s"
+               (plist-get login-info :user)
+               (url-host instance-url))
+             :api-url ,(url-expand-file-name "api/greader.php"
+                        instance-url)
+             :password ,(plist-get login-info :secret))))))
 #+end_src
 ** Embark
 #+begin_src emacs-lisp
@@ -3914,6 +3939,7 @@ It is faster than vterm.
          :map ghostel-mode-map
          ("C-c C-p" . ghostel-previous-prompt)
          ("C-c C-n" . ghostel-next-prompt))
+  :custom (ghostel-shell shell-file-name)
   :config
   (add-to-list 'meow-mode-state-list '(ghostel-mode . insert))
   (defun ghostel-meow-setup ()
@@ -4087,7 +4113,8 @@ A mode for m3u files
                           "nf-md-playlist_music_outline"
                           :face nerd-icons-dred)))
 #+end_src
-** gptel
+** AI integration
+*** gptel
 [[https://github.com/karthink/gptel][gptel]] brings AI integration into Emacs.
 You need an AI API keys to make it work though.
 The payoff is good though, no need to open up the ChatGPT website or other LLM provider's website.
@@ -4236,6 +4263,10 @@ START-MARKER is the buffer marker where the stream begins."
   :after gptel
   :demand
   :config (gptel-agent-update))
+#+end_src
+*** agent-shell
+#+begin_src emacs-lisp
+(use-package agent-shell)
 #+end_src
 ** Consult GH
 [[https://github.com/armindarvish/consult-gh][consult-gh]] lets you create GitHub issues, pull requests, and add messages to them from within Emacs in Org Mode which is great.

@@ -1609,6 +1609,29 @@ Handles symbols that start or end with a single quote (') correctly."
          ("f" . outline-forward-same-level)
          ("b" . outline-backward-same-level)))
 
+(use-package elfeed-protocol-freshrss
+  :after elfeed
+  :demand
+  :custom
+  (elfeed-protocol-enabled-protocols '(freshrss))
+  :config
+  (elfeed-protocol-enable)
+  (elfeed-protocol-freshrss-register-protocol)
+  (setq elfeed-feeds
+        (let ((instance-url
+               (url-generic-parse-url
+                (funcall (plist-get
+                          (car (auth-source-search
+                                :host "freshrss-instance"))
+                          :secret))))
+              (login-info (car (auth-source-search :host
+                                                   "freshrss-login"))))
+          `((,(format "freshrss+https://%s@%s"
+               (plist-get login-info :user)
+               (url-host instance-url))
+             :api-url ,(url-expand-file-name "api/greader.php"
+                        instance-url)
+             :password ,(plist-get login-info :secret))))))
 
 (use-package embark
   :bind (("C-." . embark-act)
@@ -3108,6 +3131,7 @@ It loads all available tree-sitter modes libraries it finds to fill
          :map ghostel-mode-map
          ("C-c C-p" . ghostel-previous-prompt)
          ("C-c C-n" . ghostel-next-prompt))
+  :custom (ghostel-shell shell-file-name)
   :config
   (add-to-list 'meow-mode-state-list '(ghostel-mode . insert))
   (defun ghostel-meow-setup ()
@@ -3404,6 +3428,8 @@ START-MARKER is the buffer marker where the stream begins."
   :after gptel
   :demand
   :config (gptel-agent-update))
+
+(use-package agent-shell)
 
 (use-package consult-gh
   :init
