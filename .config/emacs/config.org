@@ -18,6 +18,7 @@
       - [[#packages-not-in-elpas-vc][Packages not in ELPAs (vc)]]
     - [[#inserting-newlines-configuration][Inserting newlines configuration]]
     - [[#setting-a-system-date][Setting a system date]]
+    - [[#writing-my-own-fill-paragraph][Writing my own fill-paragraph]]
   - [[#gcmh][GCMH]]
   - [[#keybindings][Keybindings]]
     - [[#modal-editing-meow][Modal editing (Meow)]]
@@ -140,6 +141,7 @@
   - [[#consult-gh][Consult GH]]
   - [[#grep][grep]]
   - [[#local-packages][Local packages]]
+  - [[#typst][typst]]
 
 * INFO and CREDITS
 Credits to:
@@ -601,6 +603,41 @@ Also can run pyrice if the user wants to do so."
                              (setq custom/set-date-last-date
                                    (take 2 (current-time))))
           -100)
+#+end_src
+*** Writing my own fill-paragraph
+#+begin_src emacs-lisp
+(defun custom/fill-paragraph-dwim (&optional justify region unfill)
+  "Fill or un‑fill a paragraph, dispatching on the prefix argument.
+
+,* With a single C‑u (or any non‑numeric prefix) the command behaves
+  exactly like `fill-paragraph`; the optional JUSTIFY argument is passed
+  through.
+
+,* With a double C‑u (C‑u C‑u) the command calls `unfill-paragraph`
+  on the current paragraph (or on each paragraph in the active region,
+  if any).  This is signalled by the numeric value 16 of the prefix
+  argument, which Emacs produces after two consecutive C‑u keys.
+
+The function accepts the same arguments as `fill-paragraph` and adds a
+third, UNFILL, which is set to non‑nil only when the double‑C‑u prefix is
+detected."
+  (interactive
+   (let ((arg current-prefix-arg))
+     (cond
+      ((and arg (= (prefix-numeric-value arg) 16))
+       (list nil
+             (when (region-active-p)
+               (list (region-beginning) (region-end)))
+             t))                         ; JUSTIFY nil, REGION nil, UNFILL t
+      (t (list (if arg 'full) t nil))))) ; JUSTIFY maybe 'full, REGION t
+  (if unfill
+      (if (and region transient-mark-mode mark-active
+               (not (eq (region-beginning) (region-end))))
+          (unfill-paragraph nil (region-beginning) (region-end))
+        (unfill-paragraph nil))
+    (fill-paragraph justify region)))
+
+(global-set-key [remap fill-paragraph] #'custom/fill-paragraph-dwim)
 #+end_src
 ** GCMH
 #+begin_src emacs-lisp
@@ -2116,7 +2153,95 @@ The imenu function I made for EWW works here as well since both packages render 
                (url-host instance-url))
              :api-url ,(url-expand-file-name "api/greader.php"
                         instance-url)
-             :password ,(plist-get login-info :secret))))))
+             :password ,(plist-get login-info :secret)))))
+
+  ;; not all feeds show up, here is code that AI came up with to fix it
+  (defvar custom/elfeed-freshrss-page-size 10000)
+
+  (defun custom/elfeed-freshrss--client-get-contents (auth newer-than url)
+    (elfeed-protocol-freshrss--client-make-request
+     "GET"
+     (concat "/reader/api/0/stream/contents" (or url ""))
+     t auth
+     `((ot . ,newer-than)
+       (r . n)
+       (n . ,custom/elfeed-freshrss-page-size))
+     nil))
+
+  (advice-add 'elfeed-protocol-freshrss--client-get-contents
+              :override #'custom/elfeed-freshrss--client-get-contents)
+
+  ;; Backfill feeds that exist in FreshRSS but still have no entries in
+  ;; elfeed.  This also handles feeds added to FreshRSS later.
+  (defun custom/elfeed-freshrss--backfill-empty-feeds
+      (orig host-url action start callback)
+    (deferred:$
+     (funcall orig host-url action start callback)
+     (deferred:nextc
+      it
+      (lambda (_)
+        (let* ((auth (elfeed-protocol-freshrss-auth host-url))
+               (proto-id (plist-get auth :proto-id))
+               (subfeeds (plist-get auth :subfeeds))
+               (empty nil))
+          (maphash
+           (lambda (api-id url)
+             (unless (elfeed-feed-entries
+                      (elfeed-protocol-format-subfeed-id proto-id url))
+               (push (concat "/" api-id) empty)))
+           subfeeds)
+          (when empty
+            (elfeed-log 'info
+                        "elfeed-protocol-freshrss: backfilling %d feed(s)"
+                        (length empty))
+            (deferred:parallel
+             (mapcar (lambda (subfeed)
+                       (elfeed-protocol-freshrss--sync-content
+                        auth nil nil subfeed))
+                     empty))))))))
+
+  (advice-add 'elfeed-protocol-freshrss--do-update :around
+              #'custom/elfeed-freshrss--backfill-empty-feeds)
+
+  ;; run this function once to get all feeds, and then `elfeed-update'
+  ;; will update all of them
+  (defun custom/elfeed-freshrss-full-refresh ()
+    "Reset the FreshRSS crawl mark and refetch the whole stream."
+    (interactive)
+    (let* ((url (car (elfeed-protocol-feed-list)))
+           (host-url (elfeed-protocol-url url))
+           (proto-id (elfeed-protocol-id "freshrss" host-url)))
+      (elfeed-protocol-set-db-feed-meta proto-id :last-crawl-time -1)
+      (elfeed-update)))
+
+  ;; Upstream swallows request errors here and returns nil.  The read-state
+  ;; sync then treats nil as "no unread items on the server" and removes
+  ;; `unread' from every local entry.  Let errors propagate instead.
+  (defun custom/elfeed-freshrss--client-get-item-ids (auth include exclude)
+    (cl-flet ((normalize (id)
+                (cons (plist-get auth :host-url)
+                      (elfeed-protocol-freshrss--client-qualify-item-id
+                       (cdar id)))))
+      (deferred:$
+       (elfeed-protocol-freshrss--client-make-request
+        "GET"
+        "/reader/api/0/stream/items/ids"
+        t
+        auth
+        `((s  . ,(or include elfeed-protocol-freshrss--greader-default-list))
+          (xt . ,(or exclude ""))
+          (r  . n)
+          (n  . 10000))
+        nil)
+       (deferred:nextc
+        it
+        (lambda (result)
+          (unless (assq 'itemRefs result)
+            (error "elfeed-protocol-freshrss: itemRefs missing from response"))
+          (mapcar #'normalize (alist-get 'itemRefs result)))))))
+
+  (advice-add 'elfeed-protocol-freshrss--client-get-item-ids
+              :override #'custom/elfeed-freshrss--client-get-item-ids))
 #+end_src
 ** Embark
 #+begin_src emacs-lisp
@@ -4266,7 +4391,34 @@ START-MARKER is the buffer marker where the stream begins."
 #+end_src
 *** agent-shell
 #+begin_src emacs-lisp
-(use-package agent-shell)
+(use-package agent-shell
+  :bind (:map agent-shell-mode-map
+         ("RET" . newline)
+         ("C-<return>" . agent-shell-submit))
+  :custom (agent-shell-session-restore-verbosity 'first-last)
+  :config
+  (defvar custom/agent-shell-dot-subdir-directory
+    (expand-file-name-user-share "agent-shell")
+    "The directory path that will sotre agent-shell cached content.")
+
+  (defun custom/agent-shell-dot-subdir-function (subdir)
+    (file-name-concat custom/agent-shell-dot-subdir-directory
+                      (file-truename subdir)))
+
+  (setq agent-shell-dot-subdir-function
+        #'custom/agent-shell-dot-subdir-function)
+  (use-package meow
+    :config
+    (add-to-list 'meow-mode-state-list
+                 '(agent-shell-viewport-view-mode . motion))))
+
+(use-package agent-shell-consult
+  :vc (:url "https://github.com/Gleek/agent-shell-consult")
+  :after agent-shell
+  :custom
+  (agent-shell-consult-session-agents
+   '(agent-shell-opencode-make-agent-config
+     agent-shell-antigravity-make-agent-config)))
 #+end_src
 ** Consult GH
 [[https://github.com/armindarvish/consult-gh][consult-gh]] lets you create GitHub issues, pull requests, and add messages to them from within Emacs in Org Mode which is great.
@@ -4396,4 +4548,111 @@ START-MARKER is the buffer marker where the stream begins."
                       mb-search-work))
         (add-to-list 'vertico-multiform-commands
                      `(,func (vertico-sort-function . nil)))))))
+#+end_src
+** typst
+#+begin_src emacs-lisp
+(use-package typst-ts-mode
+  :hook (typst-ts-mode . (lambda () (run-hooks 'prog-mode-hook)))
+  :init (add-to-list
+         'treesit-language-source-alist
+         '(typst . ("https://github.com/Ziqi-Yang/tree-sitter-typst")))
+  :custom
+  (typst-ts-indent-offset standard-indent)
+  :bind (:map typst-ts-mode-map
+         ("C-c C-x C-f" . custom/typst-emphasize))
+  :config
+  (add-to-list 'major-mode-remap-alist '(typst-mode . typst-ts-mode))
+  (add-to-list 'display-buffer-alist '("\\*typst-ts-compilation\\*"
+                                       (display-buffer--maybe-at-bottom)
+                                       (window-height . 0.25)
+                                       (dedicated . t)))
+  (with-eval-after-load 'eglot
+    (add-to-list 'eglot-server-programs
+                 `((typst-ts-mode) .
+                   ,(eglot-alternatives `("tinymist"
+                                          "typst-lsp"
+                                          ,typst-ts-lsp-download-path)))))
+  (add-hook 'typst-ts-mode #'eglot-ensure)
+
+  (defun custom/typst-emphasize (&optional char)
+    "Insert or change a Typst markup emphasis using mnemonic characters.
+If there is an active region, wrap or change its emphasis.
+If there is no region, wrap the word at point or insert marker pairs.
+CHAR selects the emphasis type:
+
+  b   *bold*
+  i   _italic_
+  c   `code`
+  s   #strike
+  m   $math$
+  SPC remove emphasis"
+    (interactive
+     "cTypst emphasis [b]old [i]talic [c]ode [s]trike [m]ath SPC remove:")
+    (let ((typst-emphasis-alist
+           '((?b . "*")
+             (?i . "_")
+             (?c . "`")
+             (?s . "#strike")
+             (?m . "$"))))
+      (if (eq char ?\s)
+          (let ((beg nil) (end nil))
+            (if (use-region-p)
+                (setq beg (region-beginning) end (region-end))
+              (save-excursion
+                (skip-chars-backward "[:alnum:]_-")
+                (setq beg (point))
+                (skip-chars-forward "[:alnum:]_-")
+                (setq end (point))))
+            (when (and beg end (> end beg))
+              (let ((txt (buffer-substring-no-properties beg end)))
+                (cond
+                 ((string-match "\\`\\([*_`$]\\)\\(.+?\\)\\1\\'" txt)
+                  (delete-region beg end)
+                  (insert (match-string 2 txt)))
+                 ((string-match "\\`#strike\\((.+?)\\|\\[(.+?)\\]\\)\\'" txt)
+                  (delete-region beg end)
+                  (insert (or (match-string 2 txt) (match-string 1 txt))))))))
+        (if-let* ((marker (cdr (assq char typst-emphasis-alist))))
+            (if (use-region-p)
+                (let ((beg (region-beginning))
+                      (end (copy-marker (region-end)))
+                      (string (buffer-substring (region-beginning) (region-end))))
+                  (while (and (> (length string) 1)
+                              (let ((m (substring string 0 1)))
+                                (and (equal m (substring string -1))
+                                     (rassq m typst-emphasis-alist))))
+                    (setq string (substring string 1 -1)))
+                  (delete-region beg end)
+                  (if (equal marker "#strike")
+                      (insert "#strike[" string "]")
+                    (insert marker string marker)))
+              (if-let* ((bounds (bounds-of-thing-at-point 'word)))
+                  (save-excursion
+                    (goto-char (cdr bounds))
+                    (if (equal marker "#strike")
+                        (progn
+                          (goto-char (car bounds))
+                          (insert "#strike[")
+                          (goto-char (cdr bounds))
+                          (insert "]"))
+                      (insert marker)
+                      (goto-char (car bounds))
+                      (insert marker)))
+                (if (equal marker "#strike")
+                    (progn
+                      (insert "#strike[]")
+                      (backward-char 1))
+                  (insert marker marker)
+                  (backward-char 1))))
+          (user-error "No such Typst emphasis type for character: %c"
+                      char))))))
+
+(use-package typst-preview
+  :after typst-ts-mode
+  :demand
+  :bind (:map typst-ts-mode-map
+         ("C-c C-p" . typst-preview-mode)))
+
+(use-package typst-overlay
+  :hook (typst-ts-mode . typst-overlay-mode))
 #+end_src
