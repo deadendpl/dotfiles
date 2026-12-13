@@ -788,7 +788,22 @@ With ARG being non-nil, insert the non-breaking space."
       (add-face-text-property start (point) '(:slant italic))))
 
   (add-to-list 'shr-external-rendering-functions
-               '(blockquote . custom/shr-italicize-blockqoute)))
+               '(blockquote . custom/shr-italicize-blockqoute))
+
+  (defun custom/shr-render-hr (_dom)
+    (shr-ensure-newline)
+    (let ((start (point)))
+      (insert " ")
+      (let ((ov (make-overlay start (point))))
+        (overlay-put ov 'evaporate t)
+        (overlay-put ov 'face '(:strike-through t))
+        ;; Stretch the single space to the right edge instead of
+        ;; inserting many spaces.
+        (overlay-put ov 'display '(space :align-to (- right-fringe 2))))
+      (insert "\n")))
+
+  (add-to-list 'shr-external-rendering-functions
+               '(hr . custom/shr-render-hr)))
 
 (use-package shr-tag-pre-highlight
   :after shr
@@ -1719,6 +1734,13 @@ Handles symbols that start or end with a single quote (') correctly."
   (defun custom/elfeed-freshrss-full-refresh ()
     "Reset the FreshRSS crawl mark and refetch the whole stream."
     (interactive)
+    ;; `elfeed-protocol-set-db-feed-meta' uses `plist-put' on
+    ;; `elfeed-db'.  If the DB has not been loaded yet, that turns
+    ;; `elfeed-db' into a plist containing only :protocol-feeds and
+    ;; discards the whole database when it is next saved.
+    (unless (and (boundp 'elfeed-db) elfeed-db (plist-get elfeed-db :entries))
+      (setq elfeed-db nil)
+      (elfeed-db-load))
     (let* ((url (car (elfeed-protocol-feed-list)))
            (host-url (elfeed-protocol-url url))
            (proto-id (elfeed-protocol-id "freshrss" host-url)))

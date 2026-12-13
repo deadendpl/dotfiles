@@ -97,6 +97,7 @@ sudo pacman -S --noconfirm --needed sway \
                                     ttf-ubuntu-nerd \
                                     ttf-jetbrains-mono-nerd \
                                     noto-fonts-emoji \
+                                    noto-fonts-cjk \
                                     pavucontrol \
                                     qt5ct \
                                     foot \
